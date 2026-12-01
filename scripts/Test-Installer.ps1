@@ -112,6 +112,49 @@ function Assert-UninstallerTarget {
     }
 }
 
+# Read the Unicode shortcut fields on Windows with any system locale.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+public static class InstallerShortcut
+{
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr list);
+        void SetIDList(IntPtr list);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder description, int capacity);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity);
+    }
+
+    public static string[] Read(string path)
+    {
+        var shellLinkId = new Guid("00021401-0000-0000-C000-000000000046");
+        var item = Activator.CreateInstance(Type.GetTypeFromCLSID(shellLinkId));
+        try
+        {
+            ((IPersistFile)item).Load(path, 0);
+            var link = (IShellLinkW)item;
+            var target = new StringBuilder(260);
+            var directory = new StringBuilder(260);
+            link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
+            link.GetWorkingDirectory(directory, directory.Capacity);
+            return new[] { target.ToString(), directory.ToString() };
+        }
+        finally
+        {
+            Marshal.FinalReleaseComObject(item);
+        }
+    }
+}
+'@
+
 Assert-AsInvokerManifest
 $silentArguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $setupArguments = $silentArguments + @('/NOCANCEL', ('/DIR="' + $installDirectory + '"'), ('/LOG="' + $installLog + '"'))
@@ -148,12 +191,11 @@ try {
         $links = @($startMenuLink)
         if ($IncludeDesktopShortcut) { $links += $desktopLink }
         elseif (Test-Path -LiteralPath $desktopLink) { throw 'Created a desktop shortcut without opt-in.' }
-        $shell = New-Object -ComObject WScript.Shell
         foreach ($link in $links) {
             if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
-            $shortcut = $shell.CreateShortcut($link)
-            if ($shortcut.TargetPath -ine $installedExe -or $shortcut.WorkingDirectory -ine $installDirectory) {
-                throw "Shortcut has an unexpected target or working directory: $link"
+            $target, $workingDirectory = [InstallerShortcut]::Read($link)
+            if ($target -ine $installedExe -or [IO.Path]::TrimEndingDirectorySeparator($workingDirectory) -ine $installDirectory) {
+                throw "Unexpected shortcut target '$target' or working directory '$workingDirectory'. Expected '$installedExe' and '$installDirectory'."
             }
         }
         if (-not (Test-Path -LiteralPath $uninstallerPath -PathType Leaf)) { throw 'Staged uninstaller is missing.' }
