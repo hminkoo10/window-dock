@@ -52,11 +52,13 @@ jobs:
           dotnet-version: '10.0.x'
           skip-lts-prepass: true
 
-      - name: Build and run updater checks
+      - name: Build and run app checks
         run: |
           dotnet build WindowDock.csproj -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/UpdateChecks/UpdateChecks.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/StartupChecks/StartupChecks.csproj -c Release
 
       - name: Publish Windows x64 payload
         run: dotnet publish WindowDock.csproj -c Release -r win-x64 --self-contained false -p:DebugType=None -o publish
@@ -175,6 +177,7 @@ jobs:
           2. **Windows x64 설치 파일**을 실행하세요.
 
           설치판에서는 **설정 → 업데이트**에서 새 버전을 확인하고 설치할 수 있습니다.
+          **설정 → 시작 및 종료**에서 Windows 로그인 시 자동 실행을 켜거나 끌 수 있습니다.
           NOTES
             gh release create "$tag" --repo "$repo" --draft --verify-tag --target "$BUILT_COMMIT" \
               --title "$title" --notes-file "$RUNNER_TEMP/windowdock-release-notes.md"

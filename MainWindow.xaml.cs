@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -20,6 +21,7 @@ public partial class MainWindow : Window
     private enum ShortcutAction { Toggle, Restore }
 
     private readonly Preferences preferences = Preferences.Load();
+    private readonly StartupRegistration? startupRegistration = StartupRegistration.ForCurrentApp();
     private readonly WindowController controller = new();
     private readonly HashSet<string> selectedPaths;
     private readonly DispatcherTimer refreshTimer;
@@ -35,6 +37,7 @@ public partial class MainWindow : Window
     private ShortcutAction? capturing;
     private bool toggleAvailable;
     private bool canExit;
+    private bool refreshingStartupOption;
 
     public MainWindow()
     {
@@ -72,6 +75,7 @@ public partial class MainWindow : Window
         };
         AppOpacity.Value = Math.Clamp(preferences.OpacityPercent, 45, 100);
         Deactivated += (_, _) => EndCapture();
+        Activated += (_, _) => RefreshStartupOption();
         InitializeUpdates();
         RefreshPrograms();
     }
@@ -420,6 +424,49 @@ public partial class MainWindow : Window
         SavePreferences();
     }
 
+    private void RefreshStartupOption()
+    {
+        StartupOnLogin.IsEnabled = startupRegistration is not null;
+        if (startupRegistration is null) return;
+
+        refreshingStartupOption = true;
+        try
+        {
+            StartupOnLogin.IsChecked = startupRegistration.IsEnabled();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or Win32Exception)
+        {
+            StartupOnLogin.IsChecked = false;
+            StartupOnLogin.IsEnabled = false;
+            SetStatus("자동 실행 상태를 확인하지 못했습니다.", true);
+        }
+        finally
+        {
+            refreshingStartupOption = false;
+        }
+    }
+
+    private void StartupOnLoginChanged(object sender, RoutedEventArgs e)
+    {
+        if (refreshingStartupOption || startupRegistration is null || !StartupOnLogin.IsLoaded) return;
+        var enabled = StartupOnLogin.IsChecked == true;
+        try
+        {
+            startupRegistration.SetEnabled(enabled);
+            SetStatus(enabled ? "로그인 자동 실행을 켰습니다." : "로그인 자동 실행을 껐습니다.");
+        }
+        catch (InvalidOperationException)
+        {
+            SetStatus("같은 이름의 다른 시작프로그램 바로가기가 있습니다.", true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or Win32Exception)
+        {
+            SetStatus("로그인 자동 실행 설정을 변경하지 못했습니다.", true);
+        }
+
+        RefreshStartupOption();
+    }
+
     private void ShowWindowsClick(object sender, RoutedEventArgs e)
     {
         EndCapture();
@@ -430,6 +477,7 @@ public partial class MainWindow : Window
 
     private void ShowSettingsClick(object sender, RoutedEventArgs e)
     {
+        RefreshStartupOption();
         SettingsPage.Visibility = Visibility.Visible;
         WindowsPage.Visibility = Visibility.Collapsed;
     }

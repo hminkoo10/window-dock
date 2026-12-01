@@ -22,8 +22,9 @@ $userRegistration = "HKCU:\$uninstallSubkey"
 $machineRegistration = "HKLM:\$uninstallSubkey"
 $startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) "$appName.lnk"
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) "$appName.lnk"
+$startupLink = Join-Path ([Environment]::GetFolderPath('Startup', 'DoNotVerify')) "$appName.lnk"
 
-foreach ($path in @($userRegistration, $machineRegistration, $startMenuLink, $desktopLink)) {
+foreach ($path in @($userRegistration, $machineRegistration, $startMenuLink, $desktopLink, $startupLink)) {
     if (Test-Path -LiteralPath $path) {
         throw "Installer test requires a profile without an existing app registration or shortcut: $path"
     }
@@ -199,6 +200,11 @@ try {
             }
         }
         if (-not (Test-Path -LiteralPath $uninstallerPath -PathType Leaf)) { throw 'Staged uninstaller is missing.' }
+        if (Test-Path -LiteralPath $startupLink) { throw 'Installer enabled login startup without opt-in.' }
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $startupLink))
+            [IO.File]::Copy($startMenuLink, $startupLink)
+        }
         Write-Host 'Per-user installation, payload hashes, and shortcuts verified.'
     } finally {
         if (Test-Path -LiteralPath $uninstallerPath -PathType Leaf) {
@@ -211,7 +217,7 @@ try {
             }
             Invoke-SetupProcess $uninstaller.FullName ($silentArguments + ('/LOG="' + $uninstallLog + '"'))
         }
-        $paths = @($installDirectory, $userRegistration, $machineRegistration, $startMenuLink, $desktopLink)
+        $paths = @($installDirectory, $userRegistration, $machineRegistration, $startMenuLink, $desktopLink, $startupLink)
         # Inno's second uninstall phase may still be deleting the launcher.
         $deadline = [DateTime]::UtcNow.AddSeconds(8)
         do {

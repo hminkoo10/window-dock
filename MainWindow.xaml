@@ -448,6 +448,21 @@
                         </Border>
                         <Border Style="{StaticResource Surface}" Padding="18,15" Margin="0,0,0,13">
                             <StackPanel>
+                                <TextBlock Text="시작 및 종료" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,9" />
+                                <CheckBox x:Name="StartupOnLogin" Style="{StaticResource Tick}" Content="Windows 로그인 시 자동 실행"
+                                          HorizontalAlignment="Left" Margin="0,0,0,5" AutomationProperties.AutomationId="StartupOnLogin"
+                                          ToolTip="Windows 설정의 시작 프로그램 허용 상태가 우선합니다."
+                                          Checked="StartupOnLoginChanged" Unchecked="StartupOnLoginChanged" />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Content="앱 종료"
+                                            AutomationProperties.AutomationId="ExitApp" Click="ExitClick" />
+                                    <CheckBox x:Name="CloseToTray" Style="{StaticResource Tick}" Content="닫기 버튼을 누르면 트레이로 보내기"
+                                              Margin="0,0,12,0" VerticalAlignment="Center" Click="CloseToTrayClick" />
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Surface}" Padding="18,15">
+                            <StackPanel>
                                 <DockPanel>
                                     <TextBlock x:Name="UpdateVersion" DockPanel.Dock="Right" Style="{StaticResource MutedText}"
                                                FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" />
@@ -470,17 +485,6 @@
                                     <TextBlock x:Name="UpdateStatus" Style="{StaticResource MutedText}" VerticalAlignment="Center"
                                                FontSize="12" TextWrapping="Wrap" AutomationProperties.AutomationId="UpdateStatus"
                                                AutomationProperties.LiveSetting="Polite" />
-                                </DockPanel>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource Surface}" Padding="18,15">
-                            <StackPanel>
-                                <TextBlock Text="시스템 트레이" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,9" />
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Content="앱 종료"
-                                            AutomationProperties.AutomationId="ExitApp" Click="ExitClick" />
-                                    <CheckBox x:Name="CloseToTray" Style="{StaticResource Tick}" Content="닫기 버튼을 누르면 트레이로 보내기"
-                                              Margin="0,0,12,0" VerticalAlignment="Center" Click="CloseToTrayClick" />
                                 </DockPanel>
                             </StackPanel>
                         </Border>

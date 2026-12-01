@@ -87,3 +87,33 @@ begin
   if not Result then
     SuppressibleMsgBox('이전 앱이 종료된 뒤 다시 업데이트하세요.', mbError, MB_OK, IDOK);
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  StartupDirectory, ShortcutName, ShortcutPath: String;
+  Shell, StartupFolder, ShortcutItem, Shortcut: Variant;
+begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+
+  StartupDirectory := ExpandConstant('{userstartup}');
+  ShortcutName := '{#AppName}.lnk';
+  ShortcutPath := AddBackslash(StartupDirectory) + ShortcutName;
+  if not FileExists(ShortcutPath) then
+    Exit;
+
+  try
+    Shell := CreateOleObject('Shell.Application');
+    StartupFolder := Shell.NameSpace(StartupDirectory);
+    ShortcutItem := StartupFolder.ParseName(ShortcutName);
+    Shortcut := ShortcutItem.GetLink;
+    if (CompareText(Shortcut.Path, ExpandConstant('{app}\{#AppExeName}')) = 0) and
+        (Shortcut.Arguments = '') then
+    begin
+      if not DeleteFile(ShortcutPath) then
+        Log('Unable to remove the login startup shortcut.');
+    end;
+  except
+    Log('Unable to inspect the login startup shortcut: ' + GetExceptionMessage);
+  end;
+end;
