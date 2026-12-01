@@ -1,0 +1,37 @@
+# 창을 지배하는 강한 사람이 돼라
+
+Windows에서 단축키로 선택한 프로그램의 창을 숨겼다가 되돌리는 앱입니다.
+
+## 설치
+
+1. [Microsoft .NET 10 다운로드](https://dotnet.microsoft.com/ko-kr/download/dotnet/10.0)에서 **Desktop Runtime → Windows x64**를 설치하세요. 이미 설치돼 있으면 다음 단계로 넘어가세요.
+2. [WindowDock-Setup-win-x64.exe](https://github.com/hminkoo10/window-dock/releases/latest/download/WindowDock-Setup-win-x64.exe)를 실행하세요.
+3. 시작 메뉴에서 **창을 지배하는 강한 사람이 돼라**를 여세요.
+
+업데이트하거나 제거하기 전에 트레이 메뉴에서 **복원하고 종료**를 누르세요. 제거는 **Windows 설정 → 앱 → 설치된 앱**에서 할 수 있습니다.
+
+## 사용법
+
+숨길 프로그램에 체크하세요.
+
+| 기본 단축키 | 동작 |
+| --- | --- |
+| `Ctrl+Alt+H` | 선택한 프로그램의 창 숨기기 / 복원 |
+| `Ctrl+Alt+Shift+H` | 숨긴 창 모두 복원 |
+
+**설정 → 전역 단축키**에서 각 버튼을 누른 뒤 원하는 키 조합을 입력하세요. `Ctrl`, `Alt`, `Win` 중 하나를 포함해야 합니다.
+
+**설정 → 창 투명도**에서 앱 창의 불투명도를 45~100%로 조절할 수 있습니다. 설정값은 다시 실행할 때도 적용됩니다.
+
+창을 닫으면 기본적으로 시스템 트레이로 이동합니다. 트레이 아이콘을 더블클릭하면 창이 열립니다. **복원하고 종료**를 누르면 숨긴 창을 복원한 뒤 앱이 종료됩니다. 비정상 종료 후 다시 실행해도 복원을 시도합니다.
+
+실행 파일은 Windows x64용입니다. 작업 표시줄에 고정한 바로가기는 계속 표시됩니다. 관리자 권한 앱, 일부 시스템 앱과 다른 가상 데스크톱의 창은 지원 범위에서 제외됩니다.
+
+## 소스 빌드
+
+```powershell
+dotnet build -c Release
+dotnet publish -c Release -r win-x64 --self-contained false -p:DebugType=None -o publish
+```
+
+설치 파일은 게시 후 Inno Setup 6.7.4의 `ISCC.exe Installer.iss`로 빌드합니다.

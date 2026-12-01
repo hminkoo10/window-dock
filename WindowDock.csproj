@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <ApplicationIcon>Assets/WindowDock.ico</ApplicationIcon>
+    <AssemblyName>창을 지배하는 강한 사람이 돼라</AssemblyName>
+    <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
+    <Product>$(AssemblyName)</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets/WindowDock.ico" />
+  </ItemGroup>
+</Project>
