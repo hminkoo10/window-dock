@@ -126,10 +126,12 @@ try {
         }
 
         $registration = Get-ItemProperty -LiteralPath $userRegistration
-        if ($registration.DisplayName -cne $appName -or
-            $registration.DisplayVersion -cne $setupInfo.FileVersion.TrimEnd() -or
+        $expectedVersion = $setupInfo.FileVersion.TrimEnd()
+        $expectedDisplayName = "$appName 버전 $expectedVersion"
+        if ($registration.DisplayName -cne $expectedDisplayName -or
+            $registration.DisplayVersion -cne $expectedVersion -or
             ([IO.Path]::TrimEndingDirectorySeparator($registration.InstallLocation) -ine $installDirectory)) {
-            throw 'Installed app registration has an unexpected name, version, or path.'
+            throw "Unexpected app registration: '$($registration.DisplayName)', '$($registration.DisplayVersion)', '$($registration.InstallLocation)'."
         }
         Assert-UninstallerTarget
 
