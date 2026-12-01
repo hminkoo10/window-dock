@@ -1,0 +1,206 @@
+name: Windows CI and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Build and test on Windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.package.outputs.commit }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+            throw "Expected a stable vX.Y.Z tag."
+          }
+          [xml]$project = Get-Content -Raw -LiteralPath WindowDock.csproj
+          if ($tag -cne ('v' + $project.Project.PropertyGroup.Version)) {
+            throw "Release tag and WindowDock.csproj Version differ."
+          }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw "The release commit must be in main history." }
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+          skip-lts-prepass: true
+
+      - name: Build and run updater checks
+        run: |
+          dotnet build WindowDock.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/UpdateChecks/UpdateChecks.csproj -c Release
+
+      - name: Publish Windows x64 payload
+        run: dotnet publish WindowDock.csproj -c Release -r win-x64 --self-contained false -p:DebugType=None -o publish
+
+      - name: Install pinned Inno Setup compiler
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $compiler = Join-Path $env:RUNNER_TEMP 'InnoSetup-6.7.4'
+          $uri = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri $uri -OutFile $installer -TimeoutSec 120
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          if ($hash -cne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw "Inno Setup checksum mismatch."
+          }
+          $options = '/PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS /DIR="' + $compiler + '"'
+          $setup = Start-Process -FilePath $installer -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
+          $iscc = Join-Path $compiler 'ISCC.exe'
+          if ($setup.ExitCode -ne 0 -or !(Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw "Inno Setup portable installation failed."
+          }
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build and smoke-test installer
+        id: package
+        run: |
+          & $env:ISCC_PATH /Qp Installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/Test-Installer.ps1
+          $commit = (git rev-parse HEAD).Trim()
+          $digest = (Get-FileHash -LiteralPath 'release/WindowDock-Setup-win-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-installer
+          path: release/WindowDock-Setup-win-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Publish verified GitHub release
+    needs: build
+    if: github.repository == 'hminkoo10/window-dock' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64-installer
+          path: artifact
+
+      - name: Verify and publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag="$GITHUB_REF_NAME"
+          title="창을 지배하는 강한 사람이 돼라 $tag"
+          asset='WindowDock-Setup-win-x64.exe'
+          installer="artifact/$asset"
+          stable_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$repo" == 'hminkoo10/window-dock' && "$tag" =~ $stable_tag ]]
+          [[ "$BUILT_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$installer" | sha256sum --check
+          size=$(stat --format=%s "$installer")
+
+          verify_tag() {
+            object=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object')
+            for attempt in {1..5}; do
+              sha=$(jq -er '.sha' <<< "$object")
+              case $(jq -er '.type' <<< "$object") in
+                commit)
+                  if [[ "$sha" == "$BUILT_COMMIT" ]]; then return; fi
+                  break
+                  ;;
+                tag) object=$(gh api "repos/$repo/git/tags/$sha" --jq '.object') ;;
+                *) break ;;
+              esac
+            done
+            echo 'The tag no longer points at the tested commit.' >&2
+            return 1
+          }
+
+          releases=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100")
+          existing=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' <<< "$releases")
+          count=$(jq 'length' <<< "$existing")
+          if [[ "$count" -gt 1 ]]; then
+            echo 'More than one release uses this tag.' >&2
+            exit 1
+          fi
+          if jq -e '.[0].draft == false' <<< "$existing" > /dev/null; then
+            echo 'This tag already has a published release. No changes made.'
+            exit 0
+          fi
+
+          verify_tag
+          if [[ "$count" -eq 0 ]]; then
+            cat > "$RUNNER_TEMP/windowdock-release-notes.md" <<'NOTES'
+          ## 설치
+
+          1. [Microsoft .NET 10 다운로드](https://dotnet.microsoft.com/ko-kr/download/dotnet/10.0)에서 **Desktop Runtime → Windows x64**를 설치하세요.
+          2. **Windows x64 설치 파일**을 실행하세요.
+
+          설치판에서는 **설정 → 업데이트**에서 새 버전을 확인하고 설치할 수 있습니다.
+          NOTES
+            gh release create "$tag" --repo "$repo" --draft --verify-tag --target "$BUILT_COMMIT" \
+              --title "$title" --notes-file "$RUNNER_TEMP/windowdock-release-notes.md"
+            existing=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" | \
+              jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
+          fi
+          release_id=$(jq -er --arg title "$title" '
+            select(length == 1) | .[0] |
+            select(.draft and (.prerelease == false) and .name == $title) | .id
+          ' <<< "$existing")
+
+          read_assets() {
+            gh api --paginate --slurp "repos/$repo/releases/$release_id/assets?per_page=100" | jq -c '[.[][]]'
+          }
+
+          assets=$(read_assets)
+          if [[ $(jq 'length' <<< "$assets") -eq 0 ]]; then
+            gh release upload "$tag" "$installer#Windows x64 설치 파일" --repo "$repo"
+          fi
+
+          for attempt in {1..5}; do
+            assets=$(read_assets)
+            if jq -e --arg name "$asset" --arg digest "sha256:$EXPECTED_SHA256" --argjson size "$size" '
+              length == 1 and (.[0] | .name == $name and .digest == $digest and .size == $size and .state == "uploaded")
+            ' <<< "$assets" > /dev/null; then
+              verify_tag
+              gh api --method PATCH "repos/$repo/releases/$release_id" -F draft=false -f make_latest=legacy --jq '.html_url'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'The draft does not contain exactly the tested installer and matching checksum. The draft was left intact.' >&2
+          exit 1

@@ -41,3 +41,9 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:DebugType=None -o
 ```
 
 설치 파일은 게시 후 Inno Setup 6.7.4의 `ISCC.exe Installer.iss`로 빌드합니다.
+
+## CI/CD
+
+GitHub Actions는 `main` 푸시와 PR에서 업데이트 검증 및 Windows 설치·제거 테스트를 실행합니다. 통과한 설치 파일은 해당 실행의 **Artifacts**에서 받을 수 있습니다.
+
+배포할 때는 `WindowDock.csproj`의 버전을 올리고, 같은 버전의 `vX.Y.Z` 태그를 푸시하세요. Actions가 설치 파일을 빌드·검증하고 GitHub Releases에 게시합니다. 앱은 이 릴리스를 업데이트에 사용합니다.

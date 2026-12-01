@@ -1,0 +1,186 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param([switch]$IncludeDesktopShortcut)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows -or -not [Environment]::Is64BitProcess) {
+    throw 'Run the installer test with 64-bit PowerShell on Windows.'
+}
+
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$recipe = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'Installer.iss')
+$appNameMatch = [regex]::Match($recipe, '(?m)^#define AppName "([^"]+)"')
+$appIdMatch = [regex]::Match($recipe, '(?m)^AppId=\{\{([0-9a-fA-F-]+)\}')
+if (-not $appNameMatch.Success -or -not $appIdMatch.Success -or
+    $recipe -notmatch '(?m)^PrivilegesRequired=lowest\r?$') {
+    throw 'Expected an identified per-user Inno Setup package.'
+}
+
+$appName = $appNameMatch.Groups[1].Value
+$uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + $appIdMatch.Groups[1].Value + '}_is1'
+$userRegistration = "HKCU:\$uninstallSubkey"
+$machineRegistration = "HKLM:\$uninstallSubkey"
+$startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) "$appName.lnk"
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) "$appName.lnk"
+
+foreach ($path in @($userRegistration, $machineRegistration, $startMenuLink, $desktopLink)) {
+    if (Test-Path -LiteralPath $path) {
+        throw "Installer test requires a profile without an existing app registration or shortcut: $path"
+    }
+}
+$appMutexMatch = [regex]::Match($recipe, '(?m)^AppMutex=([^\r\n]+)')
+$runningApp = $null
+if ($appMutexMatch.Success -and [Threading.Mutex]::TryOpenExisting($appMutexMatch.Groups[1].Value.Trim(), [ref]$runningApp)) {
+    $runningApp.Dispose()
+    throw 'Exit the existing app before running the disposable installer test.'
+}
+
+$setupPath = Join-Path $projectRoot 'release\WindowDock-Setup-win-x64.exe'
+$publishDirectory = Join-Path $projectRoot 'publish'
+$noticeDirectory = Join-Path $projectRoot 'ThirdParty\dotnet'
+$expectedFiles = @{}
+foreach ($extension in @('.exe', '.dll', '.deps.json', '.runtimeconfig.json')) {
+    $name = "$appName$extension"
+    $expectedFiles[$name] = (Get-FileHash -LiteralPath (Join-Path $publishDirectory $name)).Hash
+}
+$notices = @(Get-ChildItem -LiteralPath $noticeDirectory -Filter '*.txt' -File)
+if ($notices.Count -lt 2) { throw 'The .NET license and notice files are required.' }
+foreach ($notice in $notices) {
+    $expectedFiles[(Join-Path 'ThirdParty\dotnet' $notice.Name)] = (Get-FileHash -LiteralPath $notice.FullName).Hash
+}
+
+$setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($setupPath)
+$appInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $publishDirectory "$appName.exe"))
+if ($setupInfo.ProductName.TrimEnd() -cne $appName -or
+    $setupInfo.FileVersion.TrimEnd() -cne $appInfo.FileVersion.TrimEnd()) {
+    throw 'Installer product name or version does not match the published application.'
+}
+
+$tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$testDirectory = Join-Path (Resolve-Path -LiteralPath $tempRoot).Path ('WindowDock-InstallerTest-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $testDirectory
+$installDirectory = Join-Path $testDirectory 'Installed'
+$installedExe = Join-Path $installDirectory "$appName.exe"
+$uninstallerPath = Join-Path $installDirectory 'unins000.exe'
+$installLog = Join-Path $testDirectory 'install.log'
+$uninstallLog = Join-Path $testDirectory 'uninstall.log'
+Write-Host "Installer test logs: $testDirectory"
+
+function Assert-AsInvokerManifest {
+    $sdkBins = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin'
+    $manifestTool = Get-ChildItem -LiteralPath $sdkBins -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending |
+        ForEach-Object { Join-Path $_.FullName 'x64\mt.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+    if (-not $manifestTool) {
+        Write-Host 'Windows SDK manifest tool unavailable. Install mode will be verified from the log and HKCU.'
+        return
+    }
+
+    $manifestPath = Join-Path $testDirectory 'setup.manifest'
+    & $manifestTool '-nologo' "-inputresource:$setupPath;#1" "-out:$manifestPath"
+    if ($LASTEXITCODE -ne 0 -or
+        (Get-Content -Raw -LiteralPath $manifestPath) -notmatch 'requestedExecutionLevel[^>]+level="asInvoker"') {
+        throw 'Expected an asInvoker installer manifest.'
+    }
+}
+
+function Invoke-SetupProcess {
+    param([string]$Executable, [string[]]$Arguments)
+    $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -WindowStyle Hidden -PassThru
+    try {
+        if (-not $process.WaitForExit(45000)) {
+            $process.Kill($true)
+            $null = $process.WaitForExit(5000)
+            throw "Installer command timed out: $Executable"
+        }
+        if ($process.ExitCode -ne 0) { throw "Installer command returned $($process.ExitCode): $Executable" }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Assert-UninstallerTarget {
+    if (Test-Path -LiteralPath $userRegistration) {
+        $command = Get-ItemPropertyValue -LiteralPath $userRegistration -Name 'UninstallString'
+        $expectedTarget = [regex]::Escape($uninstallerPath)
+        if ($command -notmatch ('^(?:' + $expectedTarget + '|"' + $expectedTarget + '")(?:\s|$)')) {
+            throw 'The uninstall registration does not refer to the staged uninstaller.'
+        }
+    }
+}
+
+Assert-AsInvokerManifest
+$silentArguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+$setupArguments = $silentArguments + @('/NOCANCEL', ('/DIR="' + $installDirectory + '"'), ('/LOG="' + $installLog + '"'))
+if ($IncludeDesktopShortcut) { $setupArguments += '/TASKS=desktopicon' }
+
+try {
+    try {
+        Invoke-SetupProcess $setupPath $setupArguments
+        if (-not (Select-String -LiteralPath $installLog -SimpleMatch 'Administrative install mode: No' -Quiet) -or
+            (Test-Path -LiteralPath $machineRegistration)) {
+            throw 'Installer did not use non-administrative mode.'
+        }
+
+        $registration = Get-ItemProperty -LiteralPath $userRegistration
+        if ($registration.DisplayName -cne $appName -or
+            $registration.DisplayVersion -cne $setupInfo.FileVersion.TrimEnd() -or
+            ([IO.Path]::TrimEndingDirectorySeparator($registration.InstallLocation) -ine $installDirectory)) {
+            throw 'Installed app registration has an unexpected name, version, or path.'
+        }
+        Assert-UninstallerTarget
+
+        foreach ($relativePath in $expectedFiles.Keys) {
+            $actualHash = (Get-FileHash -LiteralPath (Join-Path $installDirectory $relativePath)).Hash
+            if ($actualHash -cne $expectedFiles[$relativePath]) { throw "Installed hash mismatch: $relativePath" }
+        }
+        $allowedFiles = @($expectedFiles.Keys) + @('unins000.exe', 'unins000.dat', 'unins000.msg')
+        $unexpectedFiles = @(Get-ChildItem -LiteralPath $installDirectory -File -Recurse | Where-Object {
+            $_.FullName.Substring($installDirectory.Length + 1) -notin $allowedFiles
+        })
+        if ($unexpectedFiles.Count) { throw "Unexpected installed files: $($unexpectedFiles.Name -join ', ')" }
+
+        $links = @($startMenuLink)
+        if ($IncludeDesktopShortcut) { $links += $desktopLink }
+        elseif (Test-Path -LiteralPath $desktopLink) { throw 'Created a desktop shortcut without opt-in.' }
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($link in $links) {
+            if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
+            $shortcut = $shell.CreateShortcut($link)
+            if ($shortcut.TargetPath -ine $installedExe -or $shortcut.WorkingDirectory -ine $installDirectory) {
+                throw "Shortcut has an unexpected target or working directory: $link"
+            }
+        }
+        if (-not (Test-Path -LiteralPath $uninstallerPath -PathType Leaf)) { throw 'Staged uninstaller is missing.' }
+        Write-Host 'Per-user installation, payload hashes, and shortcuts verified.'
+    } finally {
+        if (Test-Path -LiteralPath $uninstallerPath -PathType Leaf) {
+            Assert-UninstallerTarget
+            $uninstaller = Get-Item -LiteralPath $uninstallerPath
+            $installedFolder = Get-Item -LiteralPath $installDirectory
+            if (($uninstaller.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                ($installedFolder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Refusing to launch an uninstaller through a reparse point.'
+            }
+            Invoke-SetupProcess $uninstaller.FullName ($silentArguments + ('/LOG="' + $uninstallLog + '"'))
+        }
+        $paths = @($installDirectory, $userRegistration, $machineRegistration, $startMenuLink, $desktopLink)
+        # Inno's second uninstall phase may still be deleting the launcher.
+        $deadline = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            $remaining = @($paths | Where-Object { Test-Path -LiteralPath $_ })
+            if (-not $remaining.Count) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($remaining.Count) { throw "Uninstall left test files or registration: $($remaining -join ', ')" }
+    }
+} catch {
+    foreach ($log in @($installLog, $uninstallLog)) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 | Write-Host }
+    }
+    throw
+}
+Write-Host 'Uninstall removed the staged installation, registration, and shortcuts.'
