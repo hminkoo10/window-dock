@@ -150,8 +150,12 @@ jobs:
             return 1
           }
 
-          releases=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100")
-          existing=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' <<< "$releases")
+          read_releases_for_tag() {
+            gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
+              jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]'
+          }
+
+          existing=$(read_releases_for_tag)
           count=$(jq 'length' <<< "$existing")
           if [[ "$count" -gt 1 ]]; then
             echo 'More than one release uses this tag.' >&2
@@ -174,13 +178,19 @@ jobs:
           NOTES
             gh release create "$tag" --repo "$repo" --draft --verify-tag --target "$BUILT_COMMIT" \
               --title "$title" --notes-file "$RUNNER_TEMP/windowdock-release-notes.md"
-            existing=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" | \
-              jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
+            for attempt in {1..8}; do
+              existing=$(read_releases_for_tag)
+              if jq -e 'length > 0' <<< "$existing" > /dev/null; then break; fi
+              sleep 3
+            done
           fi
-          release_id=$(jq -er --arg title "$title" '
+          if ! release_id=$(jq -er --arg title "$title" '
             select(length == 1) | .[0] |
             select(.draft and (.prerelease == false) and .name == $title) | .id
-          ' <<< "$existing")
+          ' <<< "$existing"); then
+            echo "The expected draft for $tag is not available. Retry the release job." >&2
+            exit 1
+          fi
 
           read_assets() {
             gh api --paginate --slurp "repos/$repo/releases/$release_id/assets?per_page=100" | jq -c '[.[][]]'
