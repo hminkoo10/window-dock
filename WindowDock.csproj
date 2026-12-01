@@ -10,6 +10,7 @@
     <AssemblyName>창을 지배하는 강한 사람이 돼라</AssemblyName>
     <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
     <Product>$(AssemblyName)</Product>
+    <Version>1.1.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/WindowDock.ico" />

@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         };
         AppOpacity.Value = Math.Clamp(preferences.OpacityPercent, 45, 100);
         Deactivated += (_, _) => EndCapture();
+        InitializeUpdates();
         RefreshPrograms();
     }
 
@@ -399,6 +400,7 @@ public partial class MainWindow : Window
             SavePreferences();
         }
         controller.RestoreAll();
+        ScheduleUpdateOnClose();
         hotkeys?.Dispose();
         tray.Visible = false;
         tray.ContextMenuStrip?.Dispose();

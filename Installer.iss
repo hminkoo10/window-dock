@@ -25,6 +25,7 @@ OutputBaseFilename=WindowDock-Setup-win-x64
 SetupIconFile=Assets\WindowDock.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 AppMutex=Local\WindowDock.Installation
+SetupMutex=Local\WindowDock.Setup
 CloseApplications=no
 WizardStyle=modern light
 Compression=lzma2/fast
@@ -49,3 +50,40 @@ Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  SynchronizeAccess = $00100000;
+  WaitObjectSignaled = 0;
+
+function OpenUpdateProcess(DesiredAccess: LongWord; InheritHandle: Boolean;
+  ProcessId: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForUpdateProcess(ProcessHandle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseUpdateProcess(ProcessHandle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function InitializeSetup(): Boolean;
+var
+  PreviousPid: Integer;
+  PreviousProcess: THandle;
+begin
+  Result := True;
+  PreviousPid := StrToIntDef(ExpandConstant('{param:UPDATEPID|0}'), 0);
+  if PreviousPid <= 0 then
+    Exit;
+
+  PreviousProcess := OpenUpdateProcess(SynchronizeAccess, False, PreviousPid);
+  if PreviousProcess = 0 then
+    Exit;
+
+  try
+    Result := WaitForUpdateProcess(PreviousProcess, 15000) = WaitObjectSignaled;
+  finally
+    CloseUpdateProcess(PreviousProcess);
+  end;
+
+  if not Result then
+    SuppressibleMsgBox('이전 앱이 종료된 뒤 다시 업데이트하세요.', mbError, MB_OK, IDOK);
+end;

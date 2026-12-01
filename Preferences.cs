@@ -15,6 +15,8 @@ internal sealed class Preferences
     public Shortcut RestoreShortcut { get; set; } = Shortcut.RestoreDefault;
     public bool CloseToTray { get; set; } = true;
     public int OpacityPercent { get; set; } = 100;
+    public bool CheckForUpdates { get; set; } = true;
+    public bool InstallUpdatesOnExit { get; set; }
 
     internal static Preferences Load()
     {
