@@ -23,7 +23,8 @@ jobs:
       actions: read
       contents: read
     env:
-      SIGN_RELEASE: ${{ github.repository == 'hminkoo10/window-dock' && github.event_name == 'push' && github.ref_type == 'tag' }}
+      # v1.3.0 is the interim unsigned release while SignPath approval is pending.
+      SIGN_RELEASE: ${{ github.repository == 'hminkoo10/window-dock' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name != 'v1.3.0' }}
     outputs:
       commit: ${{ steps.package.outputs.commit }}
       sha256: ${{ steps.package.outputs.sha256 }}
@@ -287,21 +288,35 @@ jobs:
 
           verify_tag
           if [[ "$count" -eq 0 ]]; then
-            cat > "$RUNNER_TEMP/windowdock-release-notes.md" <<'NOTES'
+            notes_file="$RUNNER_TEMP/windowdock-release-notes.md"
+            : > "$notes_file"
+            if [[ "$tag" == 'v1.3.0' ]]; then
+              cat >> "$notes_file" <<'NOTES'
+          이번 Windows 설치 파일은 미서명입니다. 실행할 때 SmartScreen 경고가 표시될 수 있습니다.
+
+          ## 변경 사항
+
+          - 왼쪽 아래 **업데이트 확인** 버튼을 추가했습니다. 새 버전이 있으면 **업데이트 설치**로 바뀝니다.
+          - `Ctrl+Alt+J`로 현재 창을 숨길 수 있습니다. 단축키는 설정에서 바꿀 수 있습니다.
+          - **숨긴 앱 다시 열기 제한**을 켜면 복원하기 전까지 같은 앱의 새 창도 숨깁니다.
+
+          NOTES
+            fi
+            cat >> "$notes_file" <<'NOTES'
           ## 설치
 
           1. [Microsoft .NET 10 다운로드](https://dotnet.microsoft.com/ko-kr/download/dotnet/10.0)에서 **Desktop Runtime → Windows x64**를 설치하세요.
           2. **Windows x64 설치 파일**을 실행하세요.
 
-          설치판에서는 **설정 → 업데이트**에서 새 버전을 확인하고 설치할 수 있습니다.
+          설치판 왼쪽 아래에서 새 버전을 확인하고 설치할 수 있습니다.
           **설정 → 시작 및 종료**에서 Windows 로그인 시 자동 실행을 켜거나 끌 수 있습니다.
           NOTES
             printf '\n[이 버전의 소스 코드와 AGPL-3.0 라이선스](https://github.com/%s/archive/%s.zip)\n' \
-              "$repo" "$BUILT_COMMIT" >> "$RUNNER_TEMP/windowdock-release-notes.md"
+              "$repo" "$BUILT_COMMIT" >> "$notes_file"
             printf '\n[Code signing policy](https://github.com/%s/blob/%s/README.md#code-signing-policy)\n' \
-              "$repo" "$BUILT_COMMIT" >> "$RUNNER_TEMP/windowdock-release-notes.md"
+              "$repo" "$BUILT_COMMIT" >> "$notes_file"
             gh release create "$tag" --repo "$repo" --draft --verify-tag --target "$BUILT_COMMIT" \
-              --title "$title" --notes-file "$RUNNER_TEMP/windowdock-release-notes.md"
+              --title "$title" --notes-file "$notes_file"
             for attempt in {1..8}; do
               existing=$(read_releases_for_tag)
               if jq -e 'length > 0' <<< "$existing" > /dev/null; then break; fi
