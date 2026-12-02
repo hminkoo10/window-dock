@@ -372,33 +372,39 @@
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderBrush="#E3EBE5" BorderThickness="0,1,0,0" Padding="0,3">
-                                                <CheckBox Style="{StaticResource Tick}" MinHeight="49"
-                                                          AutomationProperties.Name="{Binding FileName}" AutomationProperties.HelpText="{Binding Detail}"
-                                                          IsChecked="{Binding IsSelected, Mode=OneWay}" Checked="TargetChanged" Unchecked="TargetChanged"
-                                                          ToolTip="{Binding Path}">
-                                                    <Grid Margin="0,0,6,0">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="43" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Border Background="#ECF2EE" CornerRadius="7" Width="32" Height="32" HorizontalAlignment="Left">
-                                                            <Grid>
-                                                                <Path Data="M 0,1 H 13 V 11 H 0 Z M 0,4 H 13" Width="15" Height="13" Stroke="#52675C" StrokeThickness="1.1"
-                                                                      Visibility="{Binding FallbackIconVisibility}" />
-                                                                <Image Source="{Binding Icon}" Margin="5" RenderOptions.BitmapScalingMode="HighQuality" />
-                                                            </Grid>
-                                                        </Border>
-                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,9,0">
-                                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0"
-                                                                       TextTrimming="CharacterEllipsis" />
-                                                        </StackPanel>
-                                                        <Border Grid.Column="2" Background="{Binding StateBackground}" CornerRadius="5" Padding="7,4" VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding StateText}" Foreground="{Binding StateForeground}" FontSize="11" />
-                                                        </Border>
-                                                    </Grid>
-                                                </CheckBox>
+                                                <DockPanel>
+                                                    <Button DockPanel.Dock="Right" Style="{StaticResource Action}" Content="복원"
+                                                            Margin="3,0,6,0" Padding="10,5" VerticalAlignment="Center"
+                                                            Visibility="{Binding RestoreVisibility}" Click="RestoreProgramClick"
+                                                            AutomationProperties.AutomationId="RestoreProgram" AutomationProperties.HelpText="{Binding Name}" />
+                                                    <CheckBox Style="{StaticResource Tick}" MinHeight="49"
+                                                              AutomationProperties.Name="{Binding FileName}" AutomationProperties.HelpText="{Binding Detail}"
+                                                              IsChecked="{Binding IsSelected, Mode=OneWay}" Checked="TargetChanged" Unchecked="TargetChanged"
+                                                              ToolTip="{Binding Path}">
+                                                        <Grid Margin="0,0,6,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="43" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Background="#ECF2EE" CornerRadius="7" Width="32" Height="32" HorizontalAlignment="Left">
+                                                                <Grid>
+                                                                    <Path Data="M 0,1 H 13 V 11 H 0 Z M 0,4 H 13" Width="15" Height="13" Stroke="#52675C" StrokeThickness="1.1"
+                                                                          Visibility="{Binding FallbackIconVisibility}" />
+                                                                    <Image Source="{Binding Icon}" Margin="5" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,9,0">
+                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                            <Border Grid.Column="2" Background="{Binding StateBackground}" CornerRadius="5" Padding="7,4" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding StateText}" Foreground="{Binding StateForeground}" FontSize="11" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </CheckBox>
+                                                </DockPanel>
                                             </Border>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
@@ -423,12 +429,28 @@
                                 </DockPanel>
                                 <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Line}" />
                                 <DockPanel Margin="0,8">
+                                    <Button x:Name="CaptureForegroundButton" DockPanel.Dock="Right" MinWidth="154" Style="{StaticResource Action}"
+                                            AutomationProperties.AutomationId="CaptureForeground" Click="CaptureForegroundClick" LostKeyboardFocus="ShortcutFocusLost" />
+                                    <TextBlock Text="현재 창 숨기기" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Line}" />
+                                <DockPanel Margin="0,8">
                                     <Button x:Name="CaptureRestoreButton" DockPanel.Dock="Right" MinWidth="154" Style="{StaticResource Action}"
                                             AutomationProperties.AutomationId="CaptureRestore" Click="CaptureRestoreClick" LostKeyboardFocus="ShortcutFocusLost" />
                                     <TextBlock Text="숨긴 창 모두 복원" VerticalAlignment="Center" />
                                 </DockPanel>
                                 <TextBlock Text="버튼을 누른 뒤 원하는 키 조합을 누르세요. Esc로 취소." Style="{StaticResource MutedText}" FontSize="12" Margin="0,5,0,6" TextWrapping="Wrap" />
                                 <TextBlock x:Name="ShortcutError" AutomationProperties.AutomationId="ShortcutError" Foreground="#87521F" TextWrapping="Wrap" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Surface}" Padding="18,15" Margin="0,0,0,13">
+                            <StackPanel>
+                                <TextBlock Text="창 숨기기" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,9" />
+                                <CheckBox x:Name="KeepHiddenApps" Style="{StaticResource Tick}" Content="숨긴 앱 다시 열기 제한"
+                                          HorizontalAlignment="Left" AutomationProperties.AutomationId="KeepHiddenApps"
+                                          Checked="KeepHiddenAppsChanged" Unchecked="KeepHiddenAppsChanged" />
+                                <TextBlock Text="이 앱이나 복원 단축키로 풀 때까지 같은 프로그램에서 다시 나타나는 창도 숨깁니다."
+                                           Style="{StaticResource MutedText}" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Surface}" Padding="18,15" Margin="0,0,0,13">

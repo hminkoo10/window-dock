@@ -13,6 +13,8 @@ internal sealed class Preferences
     public List<string> Paths { get; set; } = [];
     public Shortcut ToggleShortcut { get; set; } = Shortcut.Default;
     public Shortcut RestoreShortcut { get; set; } = Shortcut.RestoreDefault;
+    public Shortcut ForegroundShortcut { get; set; } = Shortcut.ForegroundDefault;
+    public bool KeepHidden { get; set; }
     public bool CloseToTray { get; set; } = true;
     public int OpacityPercent { get; set; } = 100;
     public bool CheckForUpdates { get; set; } = true;

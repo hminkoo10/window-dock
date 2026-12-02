@@ -37,12 +37,42 @@ public sealed class WindowController
     private readonly string journalFile = Path.Combine(Preferences.DataDirectory, "hidden-windows.json");
     private readonly Dictionary<nint, TrackedWindow> tracked = new();
     private readonly Dictionary<string, string> appNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<WindowIdentity>> heldPaths = new(StringComparer.OrdinalIgnoreCase);
+    private bool keepHidden;
 
     public WindowController()
     {
         ReadJournal();
         RestoreAll();
     }
+
+    public bool KeepHidden
+    {
+        get => keepHidden;
+        set
+        {
+            if (keepHidden == value) return;
+            keepHidden = value;
+            if (!value)
+            {
+                heldPaths.Clear();
+                return;
+            }
+
+            Reconcile();
+            var hiddenPaths = tracked.Values.Where(entry => !entry.RestoreRequested)
+                .Select(entry => entry.Snapshot.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (hiddenPaths.Length == 0) return;
+
+            var visible = EnumerateWindows();
+            foreach (var path in hiddenPaths)
+            {
+                Hold(path, visible.Where(window => !tracked.ContainsKey(window.Window.Handle)));
+            }
+        }
+    }
+
+    public IReadOnlyCollection<string> HeldPaths => heldPaths.Keys;
 
     public IReadOnlyList<AppWindow> ListWindows()
     {
@@ -67,22 +97,92 @@ public sealed class WindowController
             .ToArray();
     }
 
-    public int Hide(IEnumerable<string> paths)
+    public int HideForeground()
     {
+        var foreground = GetForegroundWindow();
+        if (foreground == 0) return 0;
+
         Reconcile();
-        var targets = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var windows = EnumerateWindows();
+        var focused = windows.Find(window => window.Window.Handle == foreground);
+        if (focused is null) return 0;
+
+        var root = focused.Main ? focused : windows.Find(window => window.Main &&
+            window.Window.ProcessId == focused.Window.ProcessId &&
+            HasOwner(focused.Owner, handle => handle == window.Window.Handle));
+        if (root is null) return 0;
+
+        var group = windows.Where(window => window.Window.ProcessId == root.Window.ProcessId &&
+            (window.Window.Handle == root.Window.Handle ||
+             HasOwner(window.Owner, handle => handle == root.Window.Handle))).ToArray();
+        var hidden = HideWindows(group);
+        if (hidden > 0 && KeepHidden)
+        {
+            if (heldPaths.TryGetValue(root.Window.Path, out var exceptions))
+                exceptions.ExceptWith(group.Select(window => window.Identity));
+            else
+                Hold(root.Window.Path, windows.Except(group));
+        }
+        return hidden;
+    }
+
+    public int Hide(IEnumerable<string> paths) =>
+        HidePaths(paths.ToHashSet(StringComparer.OrdinalIgnoreCase), rehide: false);
+
+    public void RehideWindows()
+    {
+        if (heldPaths.Count > 0)
+            HidePaths(heldPaths.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), rehide: true);
+    }
+
+    private int HidePaths(HashSet<string> targets, bool rehide)
+    {
         if (targets.Count == 0) return 0;
 
-        var windows = EnumerateWindows();
-        var roots = windows.Where(window => window.Main && targets.Contains(window.Window.Path))
-            .Select(window => window.Window.Handle).ToHashSet();
-        var additions = new List<TrackedWindow>();
+        Reconcile();
+        var windows = EnumerateWindows().Where(window => targets.Contains(window.Window.Path)).ToArray();
+        var roots = windows.Where(window => window.Main).Select(window => window.Window.Handle)
+            .Concat(tracked.Values.Where(entry => rehide && !entry.RestoreRequested && entry.Snapshot.Main &&
+                targets.Contains(entry.Snapshot.Path)).Select(entry => (nint)entry.Snapshot.Handle)).ToHashSet();
 
-        foreach (var candidate in windows)
+        var candidates = windows.Where(window => window.Main || HasOwner(window.Owner, roots.Contains));
+        if (rehide)
+        {
+            var visible = windows.Select(window => window.Identity).ToHashSet();
+            foreach (var exceptions in heldPaths.Values) exceptions.IntersectWith(visible);
+            var exemptRoots = windows.Where(window => heldPaths[window.Window.Path].Contains(window.Identity))
+                .ToDictionary(window => window.Window.Handle, window => window.Window.Path);
+            candidates = candidates.Where(window => !exemptRoots.ContainsKey(window.Window.Handle) &&
+                !HasOwner(window.Owner, handle => exemptRoots.TryGetValue(handle, out var path) &&
+                    string.Equals(window.Window.Path, path, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var hiddenPaths = KeepHidden && !rehide ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+        var hidden = HideWindows(candidates, hiddenPaths);
+
+        if (hiddenPaths is not null)
+        {
+            foreach (var path in hiddenPaths) Hold(path, []);
+        }
+        return hidden;
+    }
+
+    private void Hold(string path, IEnumerable<Candidate> visibleExceptions)
+    {
+        if (string.Equals(Path.GetFileName(path), "explorer.exe", StringComparison.OrdinalIgnoreCase)) return;
+        heldPaths[path] = visibleExceptions
+            .Where(window => window.Main && window.Owner == 0 &&
+                string.Equals(window.Window.Path, path, StringComparison.OrdinalIgnoreCase))
+            .Select(window => window.Identity).ToHashSet();
+    }
+
+    private int HideWindows(IEnumerable<Candidate> candidates, HashSet<string>? hiddenPaths = null)
+    {
+        var additions = new List<TrackedWindow>();
+        foreach (var candidate in candidates)
         {
             var app = candidate.Window;
-            if (!targets.Contains(app.Path) || (!candidate.Main && !HasOwner(candidate.Owner, roots.Contains)) ||
-                tracked.ContainsKey(app.Handle))
+            if (tracked.ContainsKey(app.Handle))
             {
                 continue;
             }
@@ -113,7 +213,9 @@ public sealed class WindowController
             var handle = (nint)entry.Snapshot.Handle;
             if (journalSaved && IsSameWindow(entry.Snapshot) && ShowWindowAsync(handle, HideWindow))
             {
+                entry.HidePostedAt = Environment.TickCount64;
                 hiddenCount++;
+                hiddenPaths?.Add(entry.Snapshot.Path);
             }
             else
             {
@@ -132,6 +234,12 @@ public sealed class WindowController
 
     private int RestoreMatching(HashSet<string>? targets)
     {
+        if (targets is null) heldPaths.Clear();
+        else
+        {
+            foreach (var path in targets) heldPaths.Remove(path);
+        }
+
         Reconcile();
         var restored = 0;
         var time = Environment.TickCount64;
@@ -158,6 +266,7 @@ public sealed class WindowController
     private void Reconcile()
     {
         var changed = false;
+        var time = Environment.TickCount64;
         foreach (var entry in tracked.Values.ToArray())
         {
             if (!IsSameWindow(entry.Snapshot))
@@ -177,8 +286,8 @@ public sealed class WindowController
                 continue;
             }
 
-            if (entry.Snapshot.HideObserved ||
-                (entry.RestoreRequested && Environment.TickCount64 - entry.RestorePostedAt >= VisibilityGraceMs))
+            var postedAt = entry.RestoreRequested ? entry.RestorePostedAt : entry.HidePostedAt;
+            if (entry.Snapshot.HideObserved || time - postedAt >= VisibilityGraceMs)
             {
                 Release(entry);
                 changed = true;
@@ -365,7 +474,12 @@ public sealed class WindowController
         return windowClass.ToString();
     }
 
-    private sealed record Candidate(AppWindow Window, string WindowClass, nint Owner, bool Main);
+    private readonly record struct WindowIdentity(nint Handle, int ProcessId, string WindowClass);
+
+    private sealed record Candidate(AppWindow Window, string WindowClass, nint Owner, bool Main)
+    {
+        public WindowIdentity Identity => new(Window.Handle, Window.ProcessId, WindowClass);
+    }
 
     private sealed record HiddenWindow(long Handle, int ProcessId, string Path, string Title,
         string AppName, string WindowClass, string Marker, bool Main, bool HideObserved);
@@ -373,6 +487,7 @@ public sealed class WindowController
     private sealed class TrackedWindow(HiddenWindow snapshot)
     {
         public HiddenWindow Snapshot { get; set; } = snapshot;
+        public long HidePostedAt { get; set; } = Environment.TickCount64;
         public bool RestoreRequested { get; set; }
         public long RestorePostedAt { get; set; }
     }
@@ -386,6 +501,9 @@ public sealed class WindowController
 
     [DllImport("user32.dll")]
     private static extern nint GetShellWindow();
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern nint GetWindow(nint window, uint command);

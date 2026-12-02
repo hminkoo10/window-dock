@@ -18,13 +18,14 @@ namespace WindowDock;
 
 public partial class MainWindow : Window
 {
-    private enum ShortcutAction { Toggle, Restore }
+    private enum ShortcutAction { Toggle, Restore, Foreground }
 
     private readonly Preferences preferences = Preferences.Load();
     private readonly StartupRegistration? startupRegistration = StartupRegistration.ForCurrentApp();
     private readonly WindowController controller = new();
     private readonly HashSet<string> selectedPaths;
     private readonly DispatcherTimer refreshTimer;
+    private readonly DispatcherTimer rehideTimer;
     private readonly DispatcherTimer opacitySaveTimer;
     private readonly Dictionary<string, ImageSource?> icons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Forms.NotifyIcon tray;
@@ -35,7 +36,6 @@ public partial class MainWindow : Window
     private IReadOnlyList<ProgramRow> displayedRows = [];
     private Hotkeys? hotkeys;
     private ShortcutAction? capturing;
-    private bool toggleAvailable;
     private bool canExit;
     private bool refreshingStartupOption;
 
@@ -44,6 +44,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         selectedPaths = new HashSet<string>(preferences.Paths ?? [], StringComparer.OrdinalIgnoreCase);
         CloseToTray.IsChecked = preferences.CloseToTray;
+        KeepHiddenApps.IsChecked = preferences.KeepHidden;
+        controller.KeepHidden = preferences.KeepHidden;
 
         using (var iconStream = Application.GetResourceStream(new Uri("Assets/WindowDock.ico", UriKind.Relative)).Stream)
         using (var icon = new Drawing.Icon(iconStream))
@@ -65,8 +67,13 @@ public partial class MainWindow : Window
         refreshTimer = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background,
             (_, _) =>
             {
-                if (IsVisible || allRows.Any(row => row.HiddenCount > 0)) RefreshPrograms();
+                if (IsVisible || allRows.Any(row => row.CanRestore)) RefreshPrograms();
             }, Dispatcher);
+        rehideTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(350)
+        };
+        rehideTimer.Tick += (_, _) => controller.RehideWindows();
         opacitySaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         opacitySaveTimer.Tick += (_, _) =>
         {
@@ -84,11 +91,13 @@ public partial class MainWindow : Window
     {
         var source = (HwndSource)PresentationSource.FromVisual(this);
         hotkeys = new Hotkeys(source,
-            () => InvokeShortcut(ShortcutAction.Toggle), () => InvokeShortcut(ShortcutAction.Restore));
-        toggleAvailable = hotkeys.TrySetToggle(preferences.ToggleShortcut ?? Shortcut.Default);
-        hotkeys.TrySetRestore(preferences.RestoreShortcut ?? Shortcut.RestoreDefault);
+            () => InvokeShortcut(ShortcutAction.Toggle), () => InvokeShortcut(ShortcutAction.Restore),
+            () => InvokeShortcut(ShortcutAction.Foreground));
+        hotkeys.TrySetToggle(GetShortcut(ShortcutAction.Toggle));
+        hotkeys.TrySetRestore(GetShortcut(ShortcutAction.Restore));
+        hotkeys.TrySetForeground(GetShortcut(ShortcutAction.Foreground));
         UpdateShortcutLabels();
-        if (!toggleAvailable || !hotkeys.RestoreAvailable)
+        if (!hotkeys.ToggleAvailable || !hotkeys.RestoreAvailable || !hotkeys.ForegroundAvailable)
         {
             SetStatus("등록하지 못한 단축키가 있습니다. 설정에서 바꿀 수 있습니다.", true);
             ShowShortcutError("Windows에서 등록을 거부한 조합이 있습니다. 사용할 조합을 다시 지정하세요.");
@@ -99,30 +108,33 @@ public partial class MainWindow : Window
     {
         var windows = controller.ListWindows();
         var byPath = windows.ToLookup(window => window.Path, StringComparer.OrdinalIgnoreCase);
+        var heldPaths = controller.HeldPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        rehideTimer.IsEnabled = heldPaths.Count > 0;
         allRows = byPath.Select(group => group.Key)
             .Concat(selectedPaths)
+            .Concat(heldPaths)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(path => MakeRow(path, byPath[path]))
+            .Select(path => MakeRow(path, byPath[path], heldPaths.Contains(path)))
             .OrderBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(row => row.Path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         var hidden = windows.Count(window => window.IsHidden);
         var selectedRows = allRows.Where(row => row.IsSelected).ToArray();
-        var selectedHidden = selectedRows.Any(row => row.HiddenCount > 0);
+        var selectedHidden = selectedRows.Any(row => row.CanRestore);
         var canToggle = selectedHidden || selectedRows.Any(row => row.OpenCount > 0);
         SelectedCount.Text = $"프로그램 {selectedPaths.Count}개 선택";
         HiddenCount.Text = $"창 {hidden}개 숨김";
         ToggleButton.Content = selectedHidden ? "선택 복원" : "선택 숨기기";
         ToggleButton.IsEnabled = canToggle;
-        RestoreAllButton.IsEnabled = hidden > 0;
+        RestoreAllButton.IsEnabled = hidden > 0 || heldPaths.Count > 0;
         trayToggle.Text = (string)ToggleButton.Content;
         trayToggle.Enabled = canToggle;
-        trayRestore.Enabled = hidden > 0;
+        trayRestore.Enabled = RestoreAllButton.IsEnabled;
         RenderRows();
     }
 
-    private ProgramRow MakeRow(string path, IEnumerable<AppWindow> appWindows)
+    private ProgramRow MakeRow(string path, IEnumerable<AppWindow> appWindows, bool isHeld)
     {
         var windows = appWindows.ToArray();
         var first = windows.FirstOrDefault();
@@ -132,7 +144,7 @@ public partial class MainWindow : Window
             ? fileName
             : $"{fileName}  ·  {first.Title}";
         return new ProgramRow(path, fileName, first?.AppName ?? Path.GetFileNameWithoutExtension(path), detail,
-            string.Join('\n', titles), GetIcon(path), selectedPaths.Contains(path),
+            string.Join('\n', titles), GetIcon(path), selectedPaths.Contains(path), isHeld,
             windows.Count(window => !window.IsHidden), windows.Count(window => window.IsHidden));
     }
 
@@ -163,7 +175,7 @@ public partial class MainWindow : Window
         var query = AppSearch.Text.Trim();
         var rows = allRows.Where(row =>
             (SelectedFilter.IsChecked != true || row.IsSelected) &&
-            (HiddenFilter.IsChecked != true || row.HiddenCount > 0) &&
+            (HiddenFilter.IsChecked != true || row.CanRestore) &&
             (query.Length == 0 ||
              row.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
              row.Path.Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -225,16 +237,19 @@ public partial class MainWindow : Window
     {
         var windows = controller.ListWindows();
         var selected = windows.Where(window => selectedPaths.Contains(window.Path)).ToArray();
-        if (selected.Length == 0)
+        var hasHeldApp = controller.HeldPaths.Any(selectedPaths.Contains);
+        if (selected.Length == 0 && !hasHeldApp)
         {
             SetStatus("열려 있는 대상 프로그램을 선택하세요.");
             return;
         }
 
-        var restore = selected.Any(window => window.IsHidden);
+        var restore = hasHeldApp || selected.Any(window => window.IsHidden);
         var changed = restore ? controller.Restore(selectedPaths) : controller.Hide(selectedPaths);
         RefreshPrograms();
-        if (changed == 0)
+        if (restore && changed == 0 && hasHeldApp)
+            SetStatus("다시 열기 제한을 풀었습니다.");
+        else if (changed == 0)
             SetStatus(restore ? "복원할 수 있는 창이 없습니다." : "숨길 수 있는 창이 없습니다.", true);
         else
             SetStatus(restore ? $"창 {changed}개 복원" : $"창 {changed}개 숨김");
@@ -242,25 +257,58 @@ public partial class MainWindow : Window
 
     private void RestoreAll()
     {
+        var hasHeldApp = controller.HeldPaths.Count > 0;
         var restored = controller.RestoreAll();
         RefreshPrograms();
         var remaining = allRows.Sum(row => row.HiddenCount);
-        SetStatus(remaining > 0 ? $"창 {remaining}개를 복원하지 못했습니다."
-            : restored == 0 ? "숨긴 창이 없습니다." : $"창 {restored}개 복원", remaining > 0);
+        if (remaining > 0)
+            SetStatus($"창 {remaining}개를 복원하지 못했습니다.", true);
+        else if (restored > 0)
+            SetStatus($"창 {restored}개 복원");
+        else
+            SetStatus(hasHeldApp ? "다시 열기 제한을 풀었습니다." : "숨긴 창이 없습니다.");
+    }
+
+    private void RestoreProgramClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ProgramRow row }) return;
+
+        var restored = controller.Restore([row.Path]);
+        RefreshPrograms();
+        SetStatus(restored > 0 ? $"창 {restored}개 복원"
+            : row.IsHeld ? "다시 열기 제한을 풀었습니다." : "복원할 수 있는 창이 없습니다.", restored == 0 && !row.IsHeld);
+    }
+
+    private void HideForeground()
+    {
+        var hidden = controller.HideForeground();
+        RefreshPrograms();
+        SetStatus(hidden > 0 ? "현재 창을 숨겼습니다." : "숨길 수 있는 현재 창이 없습니다.", hidden == 0);
     }
 
     private void InvokeShortcut(ShortcutAction action)
     {
         if (capturing is not null)
         {
-            var shortcut = action == ShortcutAction.Toggle ? preferences.ToggleShortcut : preferences.RestoreShortcut;
-            ApplyShortcut(shortcut);
+            ApplyShortcut(GetShortcut(action));
             return;
         }
 
-        if (action == ShortcutAction.Toggle) ToggleSelected();
-        else RestoreAll();
+        switch (action)
+        {
+            case ShortcutAction.Toggle: ToggleSelected(); break;
+            case ShortcutAction.Restore: RestoreAll(); break;
+            case ShortcutAction.Foreground: HideForeground(); break;
+        }
     }
+
+    private Shortcut GetShortcut(ShortcutAction action) => action switch
+    {
+        ShortcutAction.Toggle => preferences.ToggleShortcut ?? Shortcut.Default,
+        ShortcutAction.Restore => preferences.RestoreShortcut ?? Shortcut.RestoreDefault,
+        ShortcutAction.Foreground => preferences.ForegroundShortcut ?? Shortcut.ForegroundDefault,
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
 
     private void BeginCapture(ShortcutAction action, Button button)
     {
@@ -281,7 +329,8 @@ public partial class MainWindow : Window
     private void ShortcutFocusLost(object sender, KeyboardFocusChangedEventArgs e)
     {
         if ((capturing == ShortcutAction.Toggle && ReferenceEquals(sender, CaptureToggleButton)) ||
-            (capturing == ShortcutAction.Restore && ReferenceEquals(sender, CaptureRestoreButton)))
+            (capturing == ShortcutAction.Restore && ReferenceEquals(sender, CaptureRestoreButton)) ||
+            (capturing == ShortcutAction.Foreground && ReferenceEquals(sender, CaptureForegroundButton)))
         {
             EndCapture();
         }
@@ -315,21 +364,24 @@ public partial class MainWindow : Window
     private void ApplyShortcut(Shortcut shortcut)
     {
         if (hotkeys is null || capturing is not ShortcutAction action) return;
-        var registered = action == ShortcutAction.Toggle ? hotkeys.TrySetToggle(shortcut) : hotkeys.TrySetRestore(shortcut);
+        var registered = action switch
+        {
+            ShortcutAction.Toggle => hotkeys.TrySetToggle(shortcut),
+            ShortcutAction.Restore => hotkeys.TrySetRestore(shortcut),
+            ShortcutAction.Foreground => hotkeys.TrySetForeground(shortcut),
+            _ => false
+        };
         if (!registered)
         {
             ShowShortcutError("사용 중이거나 예약된 조합입니다. 다른 키를 누르세요.");
             return;
         }
 
-        if (action == ShortcutAction.Toggle)
+        switch (action)
         {
-            preferences.ToggleShortcut = shortcut;
-            toggleAvailable = true;
-        }
-        else
-        {
-            preferences.RestoreShortcut = shortcut;
+            case ShortcutAction.Toggle: preferences.ToggleShortcut = shortcut; break;
+            case ShortcutAction.Restore: preferences.RestoreShortcut = shortcut; break;
+            case ShortcutAction.Foreground: preferences.ForegroundShortcut = shortcut; break;
         }
 
         EndCapture();
@@ -338,10 +390,11 @@ public partial class MainWindow : Window
 
     private void UpdateShortcutLabels()
     {
-        var toggleText = (preferences.ToggleShortcut ?? Shortcut.Default).Display;
-        var restoreText = (preferences.RestoreShortcut ?? Shortcut.RestoreDefault).Display;
+        var toggleAvailable = hotkeys?.ToggleAvailable == true;
+        var toggleText = GetShortcut(ShortcutAction.Toggle).Display;
         CaptureToggleButton.Content = ShortcutLabel(ShortcutAction.Toggle, toggleAvailable, toggleText);
-        CaptureRestoreButton.Content = ShortcutLabel(ShortcutAction.Restore, hotkeys?.RestoreAvailable == true, restoreText);
+        CaptureRestoreButton.Content = ShortcutLabel(ShortcutAction.Restore, hotkeys?.RestoreAvailable == true, GetShortcut(ShortcutAction.Restore).Display);
+        CaptureForegroundButton.Content = ShortcutLabel(ShortcutAction.Foreground, hotkeys?.ForegroundAvailable == true, GetShortcut(ShortcutAction.Foreground).Display);
         SidebarShortcut.Text = toggleAvailable ? toggleText : "설정에서 지정";
     }
 
@@ -398,6 +451,7 @@ public partial class MainWindow : Window
         }
 
         refreshTimer.Stop();
+        rehideTimer.Stop();
         if (opacitySaveTimer.IsEnabled)
         {
             opacitySaveTimer.Stop();
@@ -421,6 +475,16 @@ public partial class MainWindow : Window
     private void CloseToTrayClick(object sender, RoutedEventArgs e)
     {
         preferences.CloseToTray = CloseToTray.IsChecked == true;
+        SavePreferences();
+    }
+
+    private void KeepHiddenAppsChanged(object sender, RoutedEventArgs e)
+    {
+        if (KeepHiddenApps is not { IsLoaded: true }) return;
+
+        preferences.KeepHidden = KeepHiddenApps.IsChecked == true;
+        controller.KeepHidden = preferences.KeepHidden;
+        RefreshPrograms();
         SavePreferences();
     }
 
@@ -499,6 +563,7 @@ public partial class MainWindow : Window
     private void RestoreAllClick(object sender, RoutedEventArgs e) => RestoreAll();
     private void CaptureToggleClick(object sender, RoutedEventArgs e) => BeginCapture(ShortcutAction.Toggle, CaptureToggleButton);
     private void CaptureRestoreClick(object sender, RoutedEventArgs e) => BeginCapture(ShortcutAction.Restore, CaptureRestoreButton);
+    private void CaptureForegroundClick(object sender, RoutedEventArgs e) => BeginCapture(ShortcutAction.Foreground, CaptureForegroundButton);
     private void MinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void MaximizeClick(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
@@ -507,18 +572,21 @@ public partial class MainWindow : Window
     private void ExitClick(object sender, RoutedEventArgs e) => ExitApp();
 
     private sealed record ProgramRow(string Path, string FileName, string Name, string Detail, string Titles,
-        ImageSource? Icon, bool IsSelected, int OpenCount, int HiddenCount)
+        ImageSource? Icon, bool IsSelected, bool IsHeld, int OpenCount, int HiddenCount)
     {
+        public bool CanRestore => IsHeld || HiddenCount > 0;
+        public Visibility RestoreVisibility => CanRestore ? Visibility.Visible : Visibility.Collapsed;
         public Visibility FallbackIconVisibility => Icon is null ? Visibility.Visible : Visibility.Collapsed;
         public string StateText => (OpenCount, HiddenCount) switch
         {
+            (0, 0) when IsHeld => "다시 열기 제한",
             (0, 0) => "실행 안 됨",
             (0, > 0) => $"숨김 {HiddenCount}",
             (_, > 0) => $"열림 {OpenCount}  ·  숨김 {HiddenCount}",
             _ => $"열림 {OpenCount}"
         };
-        public string StateBackground => HiddenCount > 0 ? "#DFF2E6" : "#EEF3EF";
-        public string StateForeground => HiddenCount > 0 ? "#256747" : "#52675C";
+        public string StateBackground => CanRestore ? "#DFF2E6" : "#EEF3EF";
+        public string StateForeground => CanRestore ? "#256747" : "#52675C";
     }
 
 }

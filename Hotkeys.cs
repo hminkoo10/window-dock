@@ -15,6 +15,7 @@ public sealed record Shortcut(uint Modifiers, uint Key)
 
     public static Shortcut Default { get; } = new(Control | Alt, 0x48);
     public static Shortcut RestoreDefault { get; } = new(Control | Alt | Shift, 0x48);
+    public static Shortcut ForegroundDefault { get; } = new(Control | Alt, 0x4A);
 
     public string Display
     {
@@ -60,33 +61,44 @@ public sealed class Hotkeys : IDisposable
     private const int SecondToggleId = 3;
     private const int FirstRestoreId = 4;
     private const int SecondRestoreId = 5;
+    private const int FirstForegroundId = 6;
+    private const int SecondForegroundId = 7;
 
     private readonly HwndSource source;
     private readonly nint handle;
     private readonly Action toggle;
     private readonly Action restore;
+    private readonly Action hideForeground;
     private int toggleId;
     private int restoreId;
+    private int foregroundId;
     private Shortcut? toggleShortcut;
     private Shortcut? restoreShortcut;
+    private Shortcut? foregroundShortcut;
     private bool disposed;
 
-    public Hotkeys(HwndSource source, Action toggle, Action restore)
+    public Hotkeys(HwndSource source, Action toggle, Action restore, Action hideForeground)
     {
         this.source = source;
         handle = source.Handle;
         this.toggle = toggle;
         this.restore = restore;
+        this.hideForeground = hideForeground;
         source.AddHook(OnMessage);
     }
 
+    public bool ToggleAvailable => toggleId != 0;
     public bool RestoreAvailable => restoreId != 0;
+    public bool ForegroundAvailable => foregroundId != 0;
 
     public bool TrySetToggle(Shortcut shortcut) =>
         TrySet(shortcut, ref toggleId, ref toggleShortcut, FirstToggleId, SecondToggleId);
 
     public bool TrySetRestore(Shortcut shortcut) =>
         TrySet(shortcut, ref restoreId, ref restoreShortcut, FirstRestoreId, SecondRestoreId);
+
+    public bool TrySetForeground(Shortcut shortcut) =>
+        TrySet(shortcut, ref foregroundId, ref foregroundShortcut, FirstForegroundId, SecondForegroundId);
 
     private bool TrySet(Shortcut shortcut, ref int currentId, ref Shortcut? activeShortcut,
         int firstId, int secondId)
@@ -101,6 +113,7 @@ public sealed class Hotkeys : IDisposable
         }
 
         if (activeShortcut == shortcut) return true;
+        if (shortcut == toggleShortcut || shortcut == restoreShortcut || shortcut == foregroundShortcut) return false;
 
         // Keep the previous registration live until Windows accepts the replacement.
         var nextId = currentId == firstId ? secondId : firstId;
@@ -129,6 +142,11 @@ public sealed class Hotkeys : IDisposable
             handled = true;
             restore();
         }
+        else if (wParam == foregroundId && Matches(foregroundShortcut, lParam))
+        {
+            handled = true;
+            hideForeground();
+        }
 
         return 0;
     }
@@ -145,10 +163,12 @@ public sealed class Hotkeys : IDisposable
         if (disposed) return;
         disposed = true;
 
-        if (toggleId != 0) UnregisterHotKey(handle, toggleId);
+        if (ToggleAvailable) UnregisterHotKey(handle, toggleId);
         if (RestoreAvailable) UnregisterHotKey(handle, restoreId);
+        if (ForegroundAvailable) UnregisterHotKey(handle, foregroundId);
         toggleId = 0;
         restoreId = 0;
+        foregroundId = 0;
         source.RemoveHook(OnMessage);
     }
 
