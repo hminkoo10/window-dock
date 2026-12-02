@@ -108,9 +108,12 @@ public partial class MainWindow
 
     private void UpdateButtons()
     {
-        UpdateCheckButton.IsEnabled = installDirectory is not null && !updating;
+        var canCheck = installDirectory is not null && !updating;
+        UpdateCheckButton.IsEnabled = canCheck;
         UpdateInstallButton.IsEnabled = !updating;
         UpdateInstallButton.Visibility = availableUpdate is null ? Visibility.Collapsed : Visibility.Visible;
+        QuickUpdateButton.IsEnabled = canCheck;
+        QuickUpdateButton.Content = updating ? "업데이트 중…" : availableUpdate is null ? "업데이트 확인" : "업데이트 설치";
     }
 
     private void UpdateAutoCheckClick(object sender, RoutedEventArgs e)
@@ -143,6 +146,12 @@ public partial class MainWindow
 
     private void UpdateInstallClick(object sender, RoutedEventArgs e) =>
         _ = RunUpdateActionAsync(install: true);
+
+    private void QuickUpdateClick(object sender, RoutedEventArgs e)
+    {
+        QuickUpdateStatus.Visibility = Visibility.Visible;
+        _ = RunUpdateActionAsync(install: availableUpdate is not null);
+    }
 
     private void ScheduleUpdateOnClose()
     {

@@ -244,6 +244,12 @@
                                            Foreground="{StaticResource Accent}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
+                        <Button x:Name="QuickUpdateButton" Style="{StaticResource Action}" Content="업데이트 확인"
+                                AutomationProperties.AutomationId="QuickUpdate" Click="QuickUpdateClick" Margin="0,8,0,0"
+                                ToolTip="{Binding Text, ElementName=UpdateStatus}" ToolTipService.ShowOnDisabled="True" />
+                        <TextBlock x:Name="QuickUpdateStatus" Text="{Binding Text, ElementName=UpdateStatus}"
+                                   Style="{StaticResource MutedText}" FontSize="11" Margin="3,5,3,0" TextWrapping="Wrap"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                         <Button Style="{StaticResource Quiet}" Content="트레이로 보내기" Click="SendToTrayClick" Margin="0,8,0,0" />
                     </StackPanel>
                     <StackPanel>
