@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 [CmdletBinding()]
-param([switch]$IncludeDesktopShortcut)
+param([switch]$IncludeDesktopShortcut, [switch]$RequireSigned)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or -not [Environment]::Is64BitProcess) {
@@ -44,6 +44,7 @@ foreach ($extension in @('.exe', '.dll', '.deps.json', '.runtimeconfig.json')) {
     $name = "$appName$extension"
     $expectedFiles[$name] = (Get-FileHash -LiteralPath (Join-Path $publishDirectory $name)).Hash
 }
+$expectedFiles['LICENSE'] = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'LICENSE')).Hash
 $notices = @(Get-ChildItem -LiteralPath $noticeDirectory -Filter '*.txt' -File)
 if ($notices.Count -lt 2) { throw 'The .NET license and notice files are required.' }
 foreach ($notice in $notices) {
@@ -66,6 +67,15 @@ $uninstallerPath = Join-Path $installDirectory 'unins000.exe'
 $installLog = Join-Path $testDirectory 'install.log'
 $uninstallLog = Join-Path $testDirectory 'uninstall.log'
 Write-Host "Installer test logs: $testDirectory"
+
+function Assert-SignedFile {
+    param([string]$Path)
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+        $null -eq $signature.TimeStamperCertificate) {
+        throw "Expected a trusted, timestamped Authenticode signature on '$Path'. Status: $($signature.Status)."
+    }
+}
 
 function Assert-AsInvokerManifest {
     $sdkBins = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin'
@@ -156,6 +166,7 @@ public static class InstallerShortcut
 }
 '@
 
+if ($RequireSigned) { Assert-SignedFile $setupPath }
 Assert-AsInvokerManifest
 $silentArguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $setupArguments = $silentArguments + @('/NOCANCEL', ('/DIR="' + $installDirectory + '"'), ('/LOG="' + $installLog + '"'))
@@ -200,6 +211,11 @@ try {
             }
         }
         if (-not (Test-Path -LiteralPath $uninstallerPath -PathType Leaf)) { throw 'Staged uninstaller is missing.' }
+        if ($RequireSigned) {
+            Assert-SignedFile $installedExe
+            Assert-SignedFile (Join-Path $installDirectory "$appName.dll")
+            Assert-SignedFile $uninstallerPath
+        }
         if (Test-Path -LiteralPath $startupLink) { throw 'Installer enabled login startup without opt-in.' }
         if ($env:GITHUB_ACTIONS -eq 'true') {
             $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $startupLink))

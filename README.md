@@ -48,4 +48,17 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:DebugType=None -o
 
 GitHub Actions는 `main` 푸시와 PR에서 업데이트 검증 및 Windows 설치·제거 테스트를 실행합니다. 통과한 설치 파일은 해당 실행의 **Artifacts**에서 받을 수 있습니다.
 
-배포할 때는 `WindowDock.csproj`의 버전을 올리고, 같은 버전의 `vX.Y.Z` 태그를 푸시하세요. Actions가 설치 파일을 빌드·검증하고 GitHub Releases에 게시합니다. 앱은 이 릴리스를 업데이트에 사용합니다.
+공식 배포는 `WindowDock.csproj`의 버전을 올리고 같은 버전의 `vX.Y.Z` 태그를 푸시하면 시작합니다. SignPath에서 앱과 제거 프로그램, 완성된 설치 파일 순으로 두 건의 서명 요청을 승인하면 Actions가 서명과 설치를 검증한 뒤 GitHub Releases에 게시합니다. 게시 작업만 실패했다면 해당 작업을 다시 실행해 같은 서명 파일을 사용하세요.
+
+SignPath 승인 후 프로젝트에 GitHub.com 빌드 시스템을 연결하고, [`windows-payload`](.github/signpath/windows-payload.xml)와 [`windows-installer`](.github/signpath/windows-installer.xml) 아티팩트 구성을 등록하세요. 서명 정책에서 이 저장소의 `v*` 릴리스 태그를 허용합니다. GitHub 저장소의 Actions 변수에 `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`를 등록하고, 해당 정책에 제출 권한이 있는 토큰을 Actions 시크릿 `SIGNPATH_API_TOKEN`에 등록합니다.
+
+## Code signing policy
+
+공식 릴리스를 위한 무료 코드 서명은 SignPath 심사 승인 후 활성화됩니다. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- 커미터, 리뷰어, 서명 승인자 모두 저장소 관리자 [hminkoo10](https://github.com/hminkoo10)입니다.
+- 설치판은 업데이트 확인과 다운로드에 GitHub를 사용합니다. 창 제목, 실행 중인 프로그램 목록, 단축키 설정은 PC에만 남습니다. 자동 확인과 종료 시 자동 설치는 앱 설정에서 끌 수 있습니다.
+
+## 라이선스
+
+Copyright © 2026 hminkoo10. 이 프로젝트는 [GNU Affero General Public License v3.0](LICENSE)으로 배포됩니다. 설치 파일과 해당 버전의 소스 코드는 [GitHub Releases](https://github.com/hminkoo10/window-dock/releases)에서 받을 수 있습니다.

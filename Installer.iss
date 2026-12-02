@@ -22,6 +22,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=release
 OutputBaseFilename=WindowDock-Setup-win-x64
+#ifdef SignUninstaller
+SignedUninstaller=yes
+SignedUninstallerDir={#SignUninstallerDir}
+#endif
 SetupIconFile=Assets\WindowDock.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 AppMutex=Local\WindowDock.Installation
@@ -42,6 +46,7 @@ Source: "{#AppExePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadPrefix}.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadPrefix}.deps.json"; DestDir: "{app}"
 Source: "{#PayloadPrefix}.runtimeconfig.json"; DestDir: "{app}"
+Source: "LICENSE"; DestDir: "{app}"
 Source: "ThirdParty\dotnet\*.txt"; DestDir: "{app}\ThirdParty\dotnet"
 
 [Icons]

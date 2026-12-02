@@ -1,0 +1,11 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="innoProductVersion" required="true" />
+  </parameters>
+  <zip-file>
+    <!-- Inno Setup reserves 60 characters for its editable product name. -->
+    <pe-file path="WindowDock-Setup-win-x64.exe" product-name="창을 지배하는 강한 사람이 돼라                                           " product-version="${innoProductVersion}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

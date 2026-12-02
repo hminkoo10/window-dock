@@ -18,7 +18,12 @@ jobs:
   build:
     name: Build and test on Windows
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.ref_type == 'tag' && 270 || 20 }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SIGN_RELEASE: ${{ github.repository == 'hminkoo10/window-dock' && github.event_name == 'push' && github.ref_type == 'tag' }}
     outputs:
       commit: ${{ steps.package.outputs.commit }}
       sha256: ${{ steps.package.outputs.sha256 }}
@@ -34,6 +39,10 @@ jobs:
 
       - name: Validate release tag
         if: github.ref_type == 'tag'
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
         run: |
           $tag = $env:GITHUB_REF_NAME
           if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
@@ -45,6 +54,12 @@ jobs:
           }
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) { throw "The release commit must be in main history." }
+          if ($env:SIGN_RELEASE -eq 'true') {
+            if (!$env:SIGNPATH_ORGANIZATION_ID -or !$env:SIGNPATH_PROJECT_SLUG -or !$env:SIGNPATH_SIGNING_POLICY_SLUG) {
+              throw 'Configure the SignPath repository variables before creating a release tag.'
+            }
+            "RELEASE_PRODUCT_VERSION=$($tag.Substring(1)).0" >> $env:GITHUB_ENV
+          }
 
       - name: Set up .NET 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -61,7 +76,12 @@ jobs:
           dotnet run --project tests/StartupChecks/StartupChecks.csproj -c Release
 
       - name: Publish Windows x64 payload
-        run: dotnet publish WindowDock.csproj -c Release -r win-x64 --self-contained false -p:DebugType=None -o publish
+        run: |
+          $versionArgs = @()
+          if ($env:SIGN_RELEASE -eq 'true') {
+            $versionArgs = @("-p:InformationalVersion=$env:RELEASE_PRODUCT_VERSION", '-p:IncludeSourceRevisionInInformationalVersion=false')
+          }
+          dotnet publish WindowDock.csproj -c Release -r win-x64 --self-contained false -p:DebugType=None -o publish @versionArgs
 
       - name: Install pinned Inno Setup compiler
         run: |
@@ -81,12 +101,109 @@ jobs:
           }
           "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
 
-      - name: Build and smoke-test installer
+      - name: Prepare app and uninstaller for signing
+        if: env.SIGN_RELEASE == 'true'
+        id: signing-input
+        run: |
+          [xml]$project = Get-Content -Raw -LiteralPath WindowDock.csproj
+          $appName = $project.Project.PropertyGroup.AssemblyName
+          $signingRoot = Join-Path $env:RUNNER_TEMP 'windowdock-signpath'
+          $uninstallerDir = Join-Path $signingRoot 'inno'
+          $unsignedPayload = Join-Path $signingRoot 'unsigned-payload'
+          $null = New-Item -ItemType Directory -Path $uninstallerDir, $unsignedPayload
+
+          # Inno stops on the first pass after saving the native launcher for signing.
+          & $env:ISCC_PATH /Qp /DSignUninstaller "/DSignUninstallerDir=$uninstallerDir" Installer.iss
+          $templates = @(Get-ChildItem -LiteralPath $uninstallerDir -File -Filter 'uninst-*.e32')
+          if ($LASTEXITCODE -ne 2 -or $templates.Count -ne 1) {
+            throw 'Inno Setup did not generate exactly one unsigned uninstaller template.'
+          }
+          $global:LASTEXITCODE = 0
+          Copy-Item -LiteralPath $templates[0].FullName -Destination (Join-Path $unsignedPayload 'WindowDock-Uninstaller.exe')
+          Copy-Item -LiteralPath "publish/$appName.exe", "publish/$appName.dll" -Destination $unsignedPayload
+
+          $innoInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($templates[0].FullName)
+          if ($innoInfo.ProductName.TrimEnd() -cne $appName -or
+              $innoInfo.ProductVersion.TrimEnd() -cne $env:RELEASE_PRODUCT_VERSION) {
+            throw 'Uninstaller metadata does not match the app and release version.'
+          }
+          "SIGNPATH_UNINSTALLER=$($templates[0].FullName)" >> $env:GITHUB_ENV
+          "SIGNPATH_APP_NAME=$appName" >> $env:GITHUB_ENV
+          "product-version=$($env:RELEASE_PRODUCT_VERSION | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
+          "inno-product-version=$($innoInfo.ProductVersion | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
+
+      - name: Upload unsigned app and uninstaller
+        if: env.SIGN_RELEASE == 'true'
+        id: unsigned-payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windowdock-signpath/unsigned-payload/
+          if-no-files-found: error
+
+      - name: Sign app and uninstaller with SignPath
+        if: env.SIGN_RELEASE == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: windows-payload
+          github-artifact-id: ${{ steps.unsigned-payload.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: '7200'
+          output-artifact-directory: ${{ runner.temp }}/windowdock-signpath/signed-payload
+          parameters: |
+            productVersion: ${{ steps.signing-input.outputs.product-version }}
+            innoProductVersion: ${{ steps.signing-input.outputs.inno-product-version }}
+
+      - name: Build installer
+        run: |
+          $innoArgs = @()
+          if ($env:SIGN_RELEASE -eq 'true') {
+            $signedPayload = Join-Path $env:RUNNER_TEMP 'windowdock-signpath/signed-payload'
+            $appName = $env:SIGNPATH_APP_NAME
+            Copy-Item -LiteralPath (Join-Path $signedPayload "$appName.exe"), (Join-Path $signedPayload "$appName.dll") -Destination publish -Force
+            Copy-Item -LiteralPath (Join-Path $signedPayload 'WindowDock-Uninstaller.exe') -Destination $env:SIGNPATH_UNINSTALLER -Force
+            $innoArgs = @('/DSignUninstaller', ('/DSignUninstallerDir=' + (Split-Path -Parent $env:SIGNPATH_UNINSTALLER)))
+          }
+          & $env:ISCC_PATH /Qp @innoArgs Installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload unsigned installer
+        if: env.SIGN_RELEASE == 'true'
+        id: unsigned-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-installer-${{ github.run_attempt }}
+          path: release/WindowDock-Setup-win-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Sign installer with SignPath
+        if: env.SIGN_RELEASE == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: '7200'
+          output-artifact-directory: ${{ runner.temp }}/windowdock-signpath/signed-installer
+          parameters: |
+            innoProductVersion: ${{ steps.signing-input.outputs.inno-product-version }}
+
+      - name: Smoke-test installer and record checksum
         id: package
         run: |
-          & $env:ISCC_PATH /Qp Installer.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/Test-Installer.ps1
+          $requireSigned = $env:SIGN_RELEASE -eq 'true'
+          if ($requireSigned) {
+            $signedInstaller = Join-Path $env:RUNNER_TEMP 'windowdock-signpath/signed-installer/WindowDock-Setup-win-x64.exe'
+            Copy-Item -LiteralPath $signedInstaller -Destination release -Force
+          }
+          ./scripts/Test-Installer.ps1 -RequireSigned:$requireSigned
           $commit = (git rev-parse HEAD).Trim()
           $digest = (Get-FileHash -LiteralPath 'release/WindowDock-Setup-win-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
           "commit=$commit" >> $env:GITHUB_OUTPUT
@@ -179,6 +296,10 @@ jobs:
           설치판에서는 **설정 → 업데이트**에서 새 버전을 확인하고 설치할 수 있습니다.
           **설정 → 시작 및 종료**에서 Windows 로그인 시 자동 실행을 켜거나 끌 수 있습니다.
           NOTES
+            printf '\n[이 버전의 소스 코드와 AGPL-3.0 라이선스](https://github.com/%s/archive/%s.zip)\n' \
+              "$repo" "$BUILT_COMMIT" >> "$RUNNER_TEMP/windowdock-release-notes.md"
+            printf '\n[Code signing policy](https://github.com/%s/blob/%s/README.md#code-signing-policy)\n' \
+              "$repo" "$BUILT_COMMIT" >> "$RUNNER_TEMP/windowdock-release-notes.md"
             gh release create "$tag" --repo "$repo" --draft --verify-tag --target "$BUILT_COMMIT" \
               --title "$title" --notes-file "$RUNNER_TEMP/windowdock-release-notes.md"
             for attempt in {1..8}; do
